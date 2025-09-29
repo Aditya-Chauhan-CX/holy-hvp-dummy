@@ -1,0 +1,535 @@
+#!/usr/bin/perl
+
+use Getopt::Std;
+use File::Basename;
+use IO::File;
+use strict;
+
+my $defImg = "out.img";
+
+sub usage {
+    print STDERR << "EOF";
+usage: hoik [options] <packfile>
+Create an install image as described in the <packfile>
+    -i dir   name of image directory (default $defImg)
+    -b dir   name of build directory (defaults to same directory as packfile)
+    -f id    enable feature 'id' in image
+    -x dir   location of XS
+    -B id    build identifier
+    -n       no action, just print what would happen
+    -v       verbose
+    -m       print a short description of the hoik packfile format
+EOF
+}
+
+sub packfileFormat {
+    print << 'EOF';
+Hoik packfile format.
+
+The packfile describes the layout of the image directory, and which
+files to copy from the build directory.
+
+The packfile has a line-based syntax.  Each line describes a file
+category, or a file to create in the image.
+
+Category:
+Categories represent groups of files, and have a destination directory
+and source directory.  If no source dir is given, srcdir is taken to
+be the same as destdir.  Common categories are bin, lib, etc.
+
+   cat: dstdir
+   cat: destdir << srcdir
+
+Files:
+Files can be copied.  Filenames are relative to their category.  If no
+source filename is given, the source filename is taken to be the same
+as the destination file name.
+
+   dst
+   dst = src
+
+Filters:
+Files can be specified as the output of certain commands.  The source
+is specified as a command in parentheses:
+
+   dst = (cmd args)
+
+This causes the contents of the parentheses to be executed, and the
+output saved as DST.
+
+Links:
+Symlinks and hardlinks can created in the image.  The right hand side
+of a link command is the location of the original file in the image.
+The link is taken relative to the dst file.  A link command resembles
+the usual presentation of a symlink in 'ls'.  The single arrow is used
+for a symlink, a double arrow for a hardlink.
+
+   dst -> dstorig
+   dst => dstorig
+
+All destination files and directories must be relative paths.  The
+destination path is relative to the image directory.  Source files and
+directories may be relative or absolute paths.  Relative paths for
+source files and directories are taken relative to the build
+directory.
+
+Tar and GZip:
+Contents of directories may be archived and compressed by giving the
+image name in braces.  In reverse, an tar.gz archive can be expanded
+and extracted into a directory.
+
+   {srcDir}
+   dstDir =* src
+
+Inline:
+Files can created inline by hoik.  The literal string forms the
+contents of the file. Parameter substition is performed. No escapes.
+
+   dst "<contents>"
+
+Deletions:
+During upgrades and patches, existing files can be deleted without
+replacement. The files are listed in a special file, "to-be-deleted",
+in the top level of the package.
+
+   (X) filename
+
+Parameters:
+Parameters are text references, and are accessed like shell variables.
+Each category is a parameter, with value the same as 'dstdir'.
+Environment variables are also presented as parameters.
+
+Features:
+Any line may be marked with a feature, by giving the id of the feature
+in square brackets.
+
+   [id]  foo = bar
+   [id]  cat: destdir
+   [rh7,rh8] rh.rel -> /etc/redhat-release
+   [rh8] @api
+
+The file will only be included in the image if the feature 'id' is
+enabled.
+
+Features can be enabled on the command line using the option -f id.
+The target platform is automatically enabled as a feature (rh7, rh8,
+mac)
+
+A category marked with a feature will apply that feature to every file
+in the category.
+
+Multiple features can be listed in the square brackets, separated by
+commas. The line is active if any of the include features are active.
+
+A new feature can be declared and activated with an 'at symbole. This
+is most useful for conditionally activating features based on the
+platform.
+
+
+Comments:
+Comments are like shell comments, starting with a # and running to
+the end-of-line.
+EOF
+}
+
+
+
+my $img = $defImg;
+
+my @catOrder;
+my %category;
+my $thisCat;
+my $ln = 0;
+my $isVerbose = 0;
+my $isDryRun = 0;
+my $hoikFile;
+my $hoikName;
+my $hoikDir;
+my $os_proc = `uname -p`; chomp $os_proc;
+my $os_type = `uname -s`; chomp $os_type;
+my $os_rel = `uname -r`; chomp $os_rel;
+my $build;
+
+if ($os_type eq "Linux") {
+    if (-e '/etc/redhat-release') {
+        $os_rel = `cat /etc/redhat-release`;
+        chomp $os_rel;
+        $os_rel =~ s/.*release (\d+).*/r\1/;
+    } elsif (-e '/etc/issue') {
+        $os_rel = `head -n1 /etc/issue`;
+        chomp $os_rel;
+        $os_rel =~ s/Ubuntu (\d+).*/u\1/;
+    }
+}
+
+my $os_tpr = "${os_type}-${os_proc}-${os_rel}";
+
+my %mk_arch = (
+    "Linux-x86_64-u21" => "u21",
+    "Linux-x86_64-r9"  => "rh9",
+    "Linux-x86_64-r8"  => "rh8",
+    "Linux-x86_64-r7"  => "rh7",
+    "Linux-x86_64-r6"  => "rh6",
+    "Linux-athlon-r6"  => "rh632",
+    "Linux-i386-r6"    => "rh632",
+    "Linux-i686-r6"    => "rh632",
+    "SunOS-sparc-5.10" => "sun",
+    "Darwin-i386-14.5.0"  => "MacOS"
+    );
+
+my $mk = $mk_arch{$os_tpr};
+
+if (!$mk) {
+    print STDERR "hoik: unknown platform: $os_tpr\n";
+    exit(1);
+}
+
+my @features = ($mk);
+my @defines;
+my $xs;
+my $bid = @ENV["BUILD_IDENTIFIER"];
+
+sub init {
+    my %opts;
+    if (!getopts("i:b:nvmf:D:x:B:", \%opts)) {
+        usage();
+        exit(1);
+    }
+
+    if (exists $opts{i}) { $img = $opts{i}; }
+    if (exists $opts{b}) { $build = $opts{b}; }
+    if (exists $opts{m}) { packfileFormat(); exit(0); }
+    if (exists $opts{v}) { $isVerbose = 1; }
+    if (exists $opts{n}) { $isDryRun = 1; $isVerbose = 1; }
+    if (exists $opts{f}) { push @features, (split /[,| ]+/, $opts{f}); }
+    if (exists $opts{D}) { @defines = split /[,| ]+/, $opts{D}; }
+    if (exists $opts{x}) { $xs = $opts{x}; }
+    if (exists $opts{B}) { $bid = $opts{B}; }
+    if ((@ARGV == 0) || (@ARGV==1) && ($ARGV[0] eq "-")) {
+        $hoikFile="-";
+        $hoikName="<stdin>";
+        $hoikDir=`pwd`;
+    }
+    elsif (@ARGV==1) {
+        $hoikFile=$ARGV[0];
+        $hoikName=basename($hoikFile);
+        $hoikDir=dirname($hoikFile);
+    }
+    else { usage(); exit(1); }
+    if (!defined $build) {
+        $build = $hoikDir;
+    }
+
+    foreach my $d (@defines) {
+        (my $k, my $v) = split(/=/, $d, 2);
+        $v ||= "1";
+        $ENV{$k} = $v;
+    }
+
+    $xs ||= $ENV{HOME} . "/xs";
+}
+
+sub verbose {
+    print @_ if $isVerbose;
+}
+
+sub changeDir {
+    verbose("chdir $_");
+    chdir(shift);
+}
+
+sub featureActive {
+    my $f = shift;
+    return 1 if (!$f);
+    my @freq = split /[,| ]+/, $f;
+    foreach my $neededFeature (@freq) {
+        foreach my $activeFeature (@features) {
+            return 1 if ($activeFeature eq $neededFeature);
+        }
+    }
+    return 0;
+}
+
+sub subDollars {
+    my $s = shift;
+    while ( (my $name) = $s =~ /\$(\w+)/ ) {
+        my $val;
+        if (defined $category{$name})     { $val = $category{$name}->{dstdir}; }
+        elsif (defined $thisCat->{$name}) { $val = $thisCat->{$name}; }
+        elsif ($name eq "XS")             { $val = $xs; }
+        elsif ($name eq "MK")             { $val = $mk; }
+        elsif ($name eq "BUILD_IDENTIFIER"){$val = $bid; }
+        elsif (defined $ENV{$name})       { $val = $ENV{$name}; }
+        elsif ($name eq "OS_PROC")        { $val = $os_proc; }
+        elsif ($name eq "OS_TYPE")        { $val = $os_type; }
+        die "err: $hoikName:$ln: parameter \$$name not defined\n" if (!defined $val);
+        $s =~ s/\$${name}\b/$val/g;
+        #print "subbed: ($name => $val) $s\n"
+    }
+    return $s;
+}
+
+sub addFeature {
+    my %a = @_;
+    my $new_feature = $a{new_feature};
+    my $feature = $a{feature};
+    if (featureActive($feature)) {
+        push @features, $new_feature;
+	verbose("### $new_feature\n");
+    }
+}
+
+
+sub addCat {
+    my %a = @_;
+    my $id = $a{id};
+    my $dstdir = $a{dstdir};
+    my $srcdir = $a{srcdir};
+    my $feature = $a{feature};
+
+    if (exists $category{$id}) {
+        if ($dstdir) {die "err: $hoikName:$ln: category \"$id\" already defined at line $category{id}->{line}\n"};
+    }
+    else {
+        if (!$dstdir) { die "err: $hoikName:$ln: category \"$id\" not yet defined, need destination directory\n"}
+        my $dstdir = subDollars($dstdir);
+        my $srcdir = subDollars($srcdir);
+        $category{$id} = { id=>$id, dstdir=>$dstdir, srcdir=>$srcdir, line=>$ln, feature=>$feature};
+        push @catOrder, $id;
+    }
+    $thisCat = $category{$id};
+}
+
+sub addFile {
+    my %a = @_;
+    my $dst = subDollars($a{dst});
+    my $src = subDollars($a{src});
+    my $m  = $a{method};
+    my $feature = $a{feature};
+    my $f = { src=>$src, dst=>$dst, method=>$m, line=>$ln, feature=>$feature };
+    if (!defined $thisCat) { die "err: $hoikName:$ln: no category for $dst\n"; }
+#     if (substr($src,0,1) eq "/") {
+#         $f->{dst} = basename($src);
+#     }
+
+    push @{$thisCat->{elem}}, $f;
+}
+
+
+sub readPackFile {
+    open(PF, "< $hoikFile") or die "hoik: Couldn't open $hoikFile for reading: $!\n";
+    while (<PF>) {
+        $ln++;
+        # strip leading and trailing white space and comments
+        s/^\s+//;
+        s/\s*#.*$//;
+        s/\s+$//;
+
+        my ($feature) = m/\[([^]]+)\]/;
+        if ($feature) {s/\[([^]]+)\]\s*//;}
+
+        if (m/^$/) { }
+        elsif (m/^@(\w+)\s*$/)            { addFeature( new_feature=>$1, feature=>$feature ); }
+        elsif (m/^(\w+)\s*:\s*(\S*)$/)    { addCat( id=>$1, dstdir=>$2, srcdir=>$2, feature=>$feature ); }
+        elsif (m/^(\w+)\s*:\s*(\S*)\s+<<\s*(\S+)$/) { addCat( id=>$1, dstdir=>$2, srcdir=>$3, feature=>$feature ); }
+        elsif (m/^(\S+)\s+->\s+(\S+)$/)   { addFile( src=>$2, dst=>$1, method=>"sym", feature=>$feature ); }
+        elsif (m/^(\S+)\s+=>\s+(\S+)$/)   { addFile( src=>$2, dst=>$1, method=>"ln", feature=>$feature ); }
+        elsif (m/^(\S+)\s+=\s+(\S+)$/)    { addFile( src=>$2, dst=>$1, method=>"cp", feature=>$feature ); }
+        elsif (m/^(\S+)\s+=\*\s+(\S+)$/)  { addFile( src=>$2, dst=>$1, method=>"untargz", feature=>$feature ); }
+        elsif (m/^\{(\S+)\}$/)            { addFile( src=>$1, dst=>$1, method=>"targz", feature=>$feature ); }
+        elsif (m/^(\S+)\s+=\s+\((.*)\)$/) { addFile( src=>subDollars($2), dst=>$1, method=>"flt", feature=>$feature ); }
+        elsif (m/^(\S+)$/)                { addFile( src=>$1, dst=>$1, method=>"cp", feature=>$feature ); }
+        elsif (m/^(\S+)\s+"([^"]*)"$/)    { addFile( src=>$2, dst=>$1, method=>"echo", feature=>$feature ); }
+        elsif (m/^\(X\)\s+(\S+)$/)        { addFile( src=>$1, dst=>"to-be-deleted", method=>"rm", feature=>$feature ); }
+        elsif (m/^(\S+)\s+(\S+)$/)        { die "err: $hoikName:$ln: syntax error (use '=' to copy files)\n"; }
+        else {die "err: $hoikName:$ln: syntax error\n";}
+    }
+    close(PF);
+}
+
+
+sub action {
+    my $a = shift;
+
+    # Make it easier to see what's happening.
+    # Usually the IMG is in the BLD, so substitute IMG first.
+    my $a_sym = $a;
+    $a_sym =~ s{\Q$img\E}{\$IMG}g;
+    $a_sym =~ s{\Q$build\E}{\$BLD}g;
+    verbose("$a_sym\n");
+
+    if (!$isDryRun) {
+        if (system($a)) {
+            my $what;
+            if ($? == -1) { $what = "failed to execute"; }
+            elsif ($? & 127) { my $s = $? & 127; $what = "died with sig $s"; }
+            else { my $s = $? >> 8; $what = "exit($s)"; }
+            return "error: $what [$a]";
+        }
+    }
+    return;
+}
+
+sub resolveFile {
+    my ($f, $catDir, $treeDir) = @_;
+    my $of = $f;
+    if ($of =~ m:^/:) { return $of; }
+    $catDir =~ s:(?<!/)$:/:;
+    $of = $catDir . $of;
+    if ($of =~ m:^/:) { return $of; }
+    $treeDir =~ s:(?<!/)$:/:;
+    $of = $treeDir . $of;
+    return $of;
+}
+
+# re-express the path to 'target' as a relative path from 'here'
+# so that ln $relTarget $here works as expected
+sub makeTargetFileRelative {
+    my ($target, $here) = @_;
+    if ($target !~ "^/") { return $target; }
+
+    my @targetPath = split "/", $target;
+    my @herePath = split "/", $here;
+    while ($#targetPath && $#herePath && ($targetPath[0] eq $herePath[0]) ) {
+        shift @targetPath;
+        shift @herePath;
+    }
+
+    my $rPath = ("../" x $#herePath ) . join( "/", @targetPath );
+    return $rPath;
+}
+
+
+my %knownDirs;
+
+sub ensureDstDirs {
+    my $d = shift;
+    return if ($knownDirs{$d});
+    return if (($d eq ".") || ($d eq "/"));
+    my $bad = action("mkdir -p $d");
+    return $bad if ($bad);
+    $knownDirs{$d} = 1;
+    while (($d ne ".") && ($d ne "/")) {
+        $d = dirname($d);
+        $knownDirs{$d} = 1;
+    }
+    return;
+}
+
+sub checkSrcF {
+    my ($f, $lvl, $line) = @_;
+    if (! -f $f) {
+        return "$lvl: $hoikFile:$line: no such source file \"$f\"";
+    }
+    return;
+}
+
+sub checkSrcFDir {
+    my ($f, $lvl, $line) = @_;
+    if (! -d $f) {
+        return "$lvl: $hoikFile:$line: no such directory \"$f\"";
+    }
+    return;
+}
+
+sub printResults {
+    my @badness;
+    my $badDst = ensureDstDirs($img);
+    if ($badDst) { push @badness, $badDst; }
+
+    verbose("\n");
+    verbose("IMG=$img\n");
+    verbose("BLD=$build\n");
+    $ENV{IMG}="$img";
+    $ENV{BLD}="$build";
+
+    foreach my $ckey (@catOrder) {
+        verbose("\n");
+        my $cat = $category{$ckey};
+        next if (!featureActive($cat->{feature}));
+
+        foreach my $f (@{$cat->{elem}}) {
+            next if (!featureActive($f->{feature}));
+            my $bad;
+            my $dstF = resolveFile( $f->{dst}, $cat->{dstdir}, $img );
+            my $srcF;
+            my $preact;
+            my $act;
+            if ($f->{method} eq "cp") {
+                $srcF = resolveFile( $f->{src}, $cat->{srcdir}, $build );
+                $bad = checkSrcF($srcF, "error", $f->{line});
+                $act = "cp $srcF $dstF";
+            }
+            elsif ($f->{method} eq  "ln") {
+                $srcF = resolveFile($f->{src}, $cat->{dstdir}, $img, $dstF);
+                if (!$isDryRun) { $bad = checkSrcF($srcF, "error", $f->{line}); }
+                if ( -f $dstF ) { $preact= "rm $dstF"; }
+                $act = "ln $srcF $dstF";
+            }
+            elsif ($f->{method} eq  "sym") {
+                $srcF = resolveFile($f->{src}, $cat->{dstdir}, $img, $dstF);
+                if (!$isDryRun) { $bad = checkSrcF($srcF, "warning", $f->{line}); }
+                if ( -f $dstF ) { $preact = "rm $dstF"; }
+                $srcF = makeTargetFileRelative($srcF, $dstF); # symbolic links need to be relative
+                $act = "ln -s $srcF $dstF";
+            }
+            elsif ($f->{method} eq "untargz") {
+                $srcF = resolveFile( $f->{src}, $cat->{srcdir}, $build );
+                $bad = checkSrcF($srcF, "error", $f->{line});
+                $act = "mkdir -p $dstF; gunzip -c $srcF | ( cd $dstF ; tar xf - )";
+            }
+            elsif ($f->{method} eq "targz") {
+                $srcF = resolveFile( $f->{src}, $cat->{dstdir}, $img, $dstF );
+                $bad = checkSrcFDir($srcF, "error", $f->{line});
+                $act = "tar cf $dstF.tar -C $dstF . && rm -rf $dstF && gzip -f $dstF.tar";
+            }
+            elsif ($f->{method} eq "flt") {
+                $act = "$f->{src}";
+                # Resolve any relative paths to the build area
+                foreach my $w (split(/\s+/, $act)) {
+                    if ($w =~ m:/:) {
+                        my $r = resolveFile($w, ".", $build);
+                        $act =~ s/$w/$r/g;
+                    }
+                }
+                # Redirect standard out to the destination
+                $act .= " > $dstF";
+            }
+            elsif ($f->{method} eq "echo") {
+                $act = "echo '$f->{src}' > $dstF";
+	    }
+            elsif ($f->{method} eq "rm") {
+                $act = "echo '$f->{src}' >> $dstF";
+            } else {
+                die "error: $hoikFile:$f->{line}: *** unknown install method \"$f->{method}\"\n";
+            }
+            if (!$bad) { $bad = ensureDstDirs(dirname($dstF)); }
+            if (!$bad) { $bad = action($preact) if $preact; }
+            if (!$bad) { $bad = action($act); }
+            if ($bad) { push @badness, $bad; }
+        }
+
+        # make the category directory if the category is empty
+        if (! @{$cat->{elem}}) {
+            my $catDir = resolveFile( "", $cat->{dstdir}, $img );
+            $catDir =~ s:/$::;  # remove trailing /
+            ensureDstDirs($catDir);
+        }
+    }
+    map { print STDERR "hoik: *** $_\n"; }  (@badness);
+
+    return scalar @badness;
+}
+
+sub main {
+    init();
+    readPackFile();
+    return printResults();
+}
+
+
+my $n = main();
+
+print "hoik done, result $n\n";
+
+exit($n);

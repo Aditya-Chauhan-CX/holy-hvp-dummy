@@ -1,0 +1,775 @@
+# -*- Makefile -*-
+
+# Each section defines variables that characterize a particular
+# third-party package that some Holly component might depend on.  The
+# variables <pkg>VERSION and <pkg>ROOT are purely internal -- they are
+# not used elsewhere in the make environment.  The variables <pkg>_INC
+# and <pkg>_LIB may be used elsewhere; for example, to find helper
+# executables for the build.
+# (CC|LD|SO)_FLAGS_PKGS are added to the general
+# (CC|LD|SO)_FLAGS variables included in every invocation of the
+# compiler or linker.
+#
+
+######################################################################
+# Apache httpd
+
+ifneq (,$(filter httpd,$(MODULES)))
+
+# Need to add the APR include directory to the search path
+# because httpd includes APR headers using just quotes
+APR_INC := /usr/include/apr-1
+
+CC_FLAGS_PKGS += -I$(APR_INC) -D_POSIX_PTHREAD_SEMANTICS -D_LARGEFILE64_SOURCE
+
+endif
+
+
+######################################################################
+# libarchive
+
+ifneq (,$(filter archive,$(MODULES)))
+ARCHIVEVERSION-rh9 := sys
+ARCHIVEVERSION-rh8 := sys
+ARCHIVEVERSION := $(ARCHIVEVERSION-$(PLATFORM))
+
+ifneq ($(ARCHIVEVERSION),sys)
+ARCHIVEROOT ?= $(XS)/libarchive-$(ARCHIVEVERSION)
+
+ARCHIVE_INC := $(ARCHIVEROOT)/include
+ARCHIVE_LIB := $(ARCHIVEROOT)/lib
+
+CC_FLAGS_PKGS += -I$(ARCHIVE_INC)
+LD_FLAGS_PKGS += -L$(ARCHIVE_LIB)
+SO_FLAGS_PKGS += -L$(ARCHIVE_LIB)
+
+THIRD_PARTY_PKGS += libarchive-$(ARCHIVEVERSION)
+endif
+
+LIBARCHIVE-rh9 := -larchive
+LIBARCHIVE-rh8 := -larchive
+LIBARCHIVE := $(LIBARCHIVE-$(PLATFORM))
+
+MOD_LIBS += $(LIBARCHIVE)
+
+endif
+
+
+######################################################################
+# Google Benchmark
+
+ifneq (,$(filter benchmark,$(MODULES)))
+
+LD_FLAGS_PKGS += -lbenchmark
+
+endif
+
+
+######################################################################
+# Bison
+
+ifneq (,$(filter bison,$(MODULES)))
+
+BISON ?= bison
+
+endif
+
+
+######################################################################
+# C++ compiler
+
+ifneq (,$(filter c++,$(MODULES)))
+
+# LINUX
+# http://www.gnu.org/software/libc/manual/html_node/Feature-Test-Macros.html
+# Macro: _GNU_SOURCE
+# If you define this macro, everything is included: ISO C89, ISO C99,
+# POSIX.1, POSIX.2, BSD, SVID, X/Open, LFS, and GNU extensions. In the
+# cases where POSIX.1 conflicts with BSD, the POSIX definitions take
+# precedence.
+# We recommend you use _GNU_SOURCE in new programs.
+
+CC-rh9   := g++
+CC-rh8   := g++
+CC-mac   := clang++
+CC := $(CC-$(PLATFORM))
+
+# Override choice of compiler, if CLANG set
+ifdef CLANG
+CC := clang++
+CC_ABI := -fclang-abi-compat=17
+# Assume all g++ options are compatible with clang++
+# Check whether to produce compilation db
+ifdef CCDB
+CCMJ = -MJ $@.ccdb
+endif
+
+else
+GCC := 1
+endif
+
+# Default for g++ 14 is C++17 -> use -std=c++23
+CCPLAT-rh9 := \
+	-DLINUX \
+    -D_GNU_SOURCE \
+	-std=c++23 \
+    -fPIC \
+    -pthread \
+    -ggdb \
+    -Wall \
+    -Wformat \
+    -Wno-sign-compare
+
+CCPLAT-rh8 := $(CCPLAT-rh9)
+
+CCPLAT-mac := \
+	-DDARWIN \
+    -std=c++23 \
+    -g \
+    -O2 \
+    -Wall \
+    -Wno-missing-braces -Wno-sign-compare -Woverloaded-virtual
+
+CCPLAT := $(CCPLAT-$(PLATFORM))
+
+ifneq ($(ASAN),)
+ifeq ($(IGNORE_ASAN),)
+CCASAN := -ggdb -fsanitize=address,undefined -fsanitize-recover=address -fno-omit-frame-pointer
+
+
+endif
+endif
+
+ifneq ($(TSAN),)
+ifeq ($(IGNORE_TSAN),)
+CCTSAN := -fsanitize=thread
+endif
+endif
+
+ifndef ALLOW_WARNINGS
+CCWARN   := -Werror
+endif
+
+ifdef CONTAINER
+CCPLAT += -DCONTAINER
+endif
+
+#Enable optimisation if not inhibited
+ifndef NOPT
+CCOPT := -O3
+endif
+
+CC_FLAGS = $(CCPLAT) $(CCASAN) $(CCTSAN) $(CCWARN) $(CCMJ) $(CCOPT) $(CC_ABI) \
+		   $(CC_FLAGS_PKGS) $(CC_FLAGS_USER) $(CC_INC) \
+           -DHOLLY_BUILD_IDENTIFIER='"HOLLY_BUILD_IDENTIFIER=$(BUILD_IDENTIFIER)"' \
+           -DDN=$(DIRNAME)
+
+# Linking executables
+LD = $(CC)
+
+LDFLAGS-rh9   := -rdynamic
+LDFLAGS-rh8   := -rdynamic
+LDFLAGS-mac   :=
+LD_FLAGS = $(LDFLAGS-$(PLATFORM)) $(LD_FLAGS_USER) $(LD_LIB) $(LD_FLAGS_PKGS) $(CCASAN) $(CCTSAN)
+
+# Dynamic linking libraries (.so, shared objects)
+SO = $(CC)
+
+SOFLAGS-rh9   := -shared -fPIC
+SOFLAGS-rh8   := -shared -fPIC
+SOFLAGS-mac   := -bundle -flat_namespace -undefined suppress
+SO_FLAGS = $(SOFLAGS-$(PLATFORM)) $(SO_FLAGS_USER) $(SO_LIB) $(SO_FLAGS_PKGS) $(CCTSAN) -o
+
+# Static linking libraries (.a)
+AR := ar
+
+ARFLAGS-rh9   := -rcv
+ARFLAGS-rh8   := -rcv
+ARFLAGS-mac   := -rcv
+AR_FLAGS = $(ARFLAGS-$(PLATFORM)) $(AR_FLAGS_USER) $(AR_FLAGS_PKGS)
+
+endif
+
+
+######################################################################
+# crc32
+
+# Note: also include crc32 for gcp
+ifneq (,$(filter crc32 gcp,$(MODULES)))
+
+
+
+CRC32CVERSION := 1.1.2
+CRC32CROOT ?= $(XS)/crc32c-$(CRC32CVERSION)
+
+CRC32C_INC := $(CRC32CROOT)/include
+CRC32C_LIB := $(CRC32CROOT)/lib64
+
+CC_FLAGS_PKGS += -I$(CRC32C_INC)
+LD_FLAGS_PKGS += -L$(CRC32C_LIB)
+SO_FLAGS_PKGS += -L$(CRC32C_LIB)
+
+MOD_LIBS += -lcrc32c
+
+endif
+
+######################################################################
+# crypt
+
+ifneq (,$(filter crypt,$(MODULES)))
+
+MOD_LIBS += -lcrypt
+
+endif
+
+
+######################################################################
+# Curl
+
+ifneq (,$(filter curl,$(MODULES)))
+
+MOD_LIBS += -lcurl
+CC_FLAGS_PKGS += -DCURL_USE_MIME
+
+endif
+
+
+######################################################################
+# curses
+
+ifneq (,$(filter curses,$(MODULES)))
+
+MOD_LIBS += -lcurses
+
+endif
+
+
+######################################################################
+# fftw
+
+ifneq (,$(filter fftw,$(MODULES)))
+
+FFTWVERSION := 3.3.10
+FFTWROOT ?= $(XS)/fftw-$(FFTWVERSION)
+
+FFTW_INC := $(FFTWROOT)/include
+FFTW_LIB := $(FFTWROOT)/lib
+
+CC_FLAGS_PKGS += -I$(FFTW_INC)
+LD_FLAGS_PKGS += -L$(FFTW_LIB)
+SO_FLAGS_PKGS += -L$(FFTW_LIB)
+
+MOD_LIBS += -lfftw3
+
+endif
+
+######################################################################
+# filesystem
+
+ifneq (,$(filter filesystem,$(MODULES)))
+
+# Under clang's libc++, filesystem is built in
+ifeq ($(PLATFORM),mac)
+endif
+
+
+# On g++, we need an extra library
+ifeq ($(PLATFORM),rh9)
+MOD_LIBS += -lstdc++fs
+endif
+
+endif
+
+
+######################################################################
+# Flex
+
+ifneq (,$(filter flex,$(MODULES)))
+
+FLEX := flex
+
+# On Mac, flex 2.5.35 generates code using "register", which annoys clang-1103.0.32.62
+ifeq ($(PLATFORM),mac)
+CC_FLAGS += -Wno-register
+endif
+
+endif
+
+######################################################################
+# gcp
+
+ifneq (,$(filter gcp,$(MODULES)))
+GOOGLE_CLOUD_CPPVERSION := 2.0.1
+
+GOOGLE_CLOUD_CPPROOT ?= $(XS)/google-cloud-cpp-$(GOOGLE_CLOUD_CPPVERSION)
+
+GOOGLE_CLOUD_CPP_INC := $(GOOGLE_CLOUD_CPPROOT)/include
+GOOGLE_CLOUD_CPP_LIB := $(GOOGLE_CLOUD_CPPROOT)/lib64
+
+CC_FLAGS_PKGS += -I$(GOOGLE_CLOUD_CPP_INC)
+LD_FLAGS_PKGS += -L$(GOOGLE_CLOUD_CPP_LIB)
+SO_FLAGS_PKGS += -L$(GOOGLE_CLOUD_CPP_LIB)
+endif
+
+
+
+######################################################################
+# Google Test
+
+ifneq (,$(filter gtest,$(MODULES)))
+
+GTESTVERSION := 1.13.0
+
+GTESTROOT ?= $(XS)/gtest-$(GTESTVERSION)
+
+GTEST_INC := $(GTESTROOT)/include
+GTEST_LIB := $(GTESTROOT)/lib64
+
+LIBGTEST := -lgtest
+LIBGTEST_F := $(LIBGTEST) -lgtest_main
+
+RUNPATH-rh9   := -Xlinker -R$(GTEST_LIB)
+RUNPATH-rh8   := -Xlinker -R$(GTEST_LIB)
+RUNPATH-mac  :=
+
+CC_FLAGS_PKGS += -I$(GTEST_INC)
+LD_FLAGS_PKGS += -L$(GTEST_LIB) $(RUNPATH-$(PLATFORM))
+SO_FLAGS_PKGS += -L$(GTEST_LIB) $(RUNPATH-$(PLATFORM))
+
+HARNESS_FLAGS := --gtest_output=xml:$(TESTRESULTDIR)/
+
+endif
+
+
+######################################################################
+# Lex
+
+ifneq (,$(filter lex,$(MODULES)))
+
+LEX ?= flex
+
+LEX_FLAGS := -l
+
+endif
+
+
+######################################################################
+# libxml2
+# Note: Automatically include libxml2 if libxslt is specified.
+
+ifneq (,$(filter libxml2 libxslt,$(MODULES)))
+
+CC_FLAGS_PKGS += -I/usr/include/libxml2
+
+
+# Don't do anything special -- xml2 should be in environment
+
+endif
+
+
+######################################################################
+# libxslt
+
+ifneq (,$(filter libxslt,$(MODULES)))
+
+# Don't do anything special -- xslt should be in environment
+XSLTPROC := xsltproc -xinclude
+
+endif
+
+
+######################################################################
+# objcopy is used to pack and link resources
+
+# MacOS objcopy comes from binutils
+#    brew install binutils
+
+ifneq (,$(filter objcopy,$(MODULES)))
+
+OBJCOPY := objcopy
+
+# objcopy: supported targets: elf64-x86-64 elf32-i386 a.out-i386-linux pei-i386
+# pei-x86-64 elf64-l1om elf64-little elf64-big elf32-little elf32-big srec
+# symbolsrec verilog tekhex binary ihex
+OBJCOPY_FLAGS-rh9   := --output-target elf64-x86-64 --binary-architecture i386
+OBJCOPY_FLAGS-rh8   := --output-target elf64-x86-64 --binary-architecture i386
+OBJCOPY_FLAGS-mac   := --output-target mach-o-x86-64 --binary-architecture i386
+OBJCOPY_FLAGS :=$(OBJCOPY_FLAGS-$(PLATFORM))
+
+endif
+
+
+######################################################################
+# Ogg
+
+ifneq (,$(filter ogg,$(MODULES)))
+
+MOD_LIBS += -logg
+
+endif
+
+
+######################################################################
+# OpenSSL
+
+ifneq (,$(filter ssl,$(MODULES)))
+
+ifeq ($(PLATFORM),mac)
+# MacOS home brew doesn't link openssl libs and headers into /usr/local
+# We need to set the full path here
+LD_FLAGS_PKGS += -L/usr/local/opt/openssl@1.1/lib
+SO_FLAGS_PKGS += -L/usr/local/opt/openssl@1.1/lib
+CC_FLAGS_PKGS += -I/usr/local/opt/openssl@1.1/include
+endif
+
+MOD_LIBS += -lssl -lcrypto
+
+
+endif
+
+
+######################################################################
+# libgcrypt
+
+ifneq (,$(filter gcrypt,$(MODULES)))
+
+MOD_LIBS += -lgcrypt -ldl -lgpg-error
+endif
+
+
+######################################################################
+# libsrtp
+
+ifneq (,$(filter srtp2,$(MODULES)))
+
+SRTPROOT ?= $(XS)/libsrtp-2.1.0
+SRTPINC := $(SRTPROOT)/include
+SRTPLIB := $(SRTPROOT)/lib
+CC_FLAGS_PKGS += -I$(SRTPINC)
+LD_FLAGS_PKGS += -L$(SRTPLIB)
+SO_FLAGS_PKGS += -L$(SRTPLIB)
+
+MOD_LIBS += -lsrtp2
+
+endif
+
+######################################################################
+# libgoogleapis
+# Note: We have to add the googleapis libs before grpc, because googleapis
+#       depend on grpc
+# Some of the google libs reference deprecated enum values. We use -isystem
+# to include the headers and suppress internal warnings.
+
+ifneq (,$(filter googleapis,$(MODULES)))
+GOOGLEAPISROOT ?= $(XS)/googleapis-1.0.0
+GOOGLEAPISINC := $(GOOGLEAPISROOT)/include
+GOOGLEAPISLIB := $(GOOGLEAPISROOT)/lib
+CC_FLAGS_PKGS += -isystem $(GOOGLEAPISINC)
+LD_FLAGS_PKGS += -L$(GOOGLEAPISLIB)
+SO_FLAGS_PKGS += -L$(GOOGLEAPISLIB)
+
+MOD_LIBS += -lgoogleapis
+
+endif
+
+######################################################################
+# libgrpc
+
+#Note: also include grpc if including gcp
+
+ifneq (,$(filter grpc gcp,$(MODULES)))
+GRPCROOT ?= $(XS)/grpc-1.58.3
+GRPCINC := $(GRPCROOT)/include
+GRPCLIB := $(GRPCROOT)/lib
+GRPCLIB64 := $(GRPCROOT)/lib64
+CC_FLAGS_PKGS += -isystem $(GRPCINC)
+LD_FLAGS_PKGS += -L$(GRPCLIB) -L$(GRPCLIB64)
+SO_FLAGS_PKGS += -L$(GRPCLIB) -L$(GRPCLIB64)
+
+MOD_LIBS += -ls_absl_combined
+MOD_LIBS += -ls_grpc -ls_grpc++ -ls_gpr
+MOD_LIBS += -lprotobuf
+MOD_LIBS += -lupb_json_lib -lupb_collections_lib -lupb_textformat_lib -lupb
+MOD_LIBS += -laddress_sorting
+MOD_LIBS += -ls_utf8_validity -lutf8_range_lib
+MOD_LIBS += -lre2
+MOD_LIBS += -ls_cares
+
+endif
+
+######################################################################
+# libnuancemix
+
+ifneq (,$(filter nuancemix,$(MODULES)))
+NUANCEMIXROOT ?= $(XS)/nuancemix-1.0.0
+NUANCEMIXINC := $(NUANCEMIXROOT)/include
+NUANCEMIXLIB := $(NUANCEMIXROOT)/lib
+CC_FLAGS_PKGS += -I$(NUANCEMIXINC)
+LD_FLAGS_PKGS += -L$(NUANCEMIXLIB)
+SO_FLAGS_PKGS += -L$(NUANCEMIXLIB)
+endif
+
+######################################################################
+# PostgreSQL
+
+ifneq (,$(filter postgresql,$(MODULES)))
+
+ECPG := ecpg
+
+# only modify for non-system installs
+ifneq (,$(filter $(PLATFORM),rh9 rh8))
+PGSQLROOT := $(shell find /usr -type d -name "pgsql-*"  -print 2>/dev/null |\
+	 sort -V | awk 'END{print}')
+
+POSTGRESQL_INC := $(PGSQLROOT)/include
+POSTGRESQL_LIB := $(PGSQLROOT)/lib
+
+ECPG := $(PGSQLROOT)/bin/ecpg
+
+CC_FLAGS_PKGS += -I$(POSTGRESQL_INC)
+LD_FLAGS_PKGS += -L$(POSTGRESQL_LIB)
+SO_FLAGS_PKGS += -L$(POSTGRESQL_LIB)
+endif
+
+endif
+
+
+######################################################################
+# Sofia SIP
+
+ifneq (,$(filter sofia,$(MODULES)))
+
+SOFIAVERSION := 1.12.11
+SOFIAROOT ?= $(XS)/sofia-sip-$(SOFIAVERSION)
+
+SOFIA_INC := $(SOFIAROOT)/include/sofia-sip-1.12
+SOFIA_LIB := $(SOFIAROOT)/lib
+
+CC_FLAGS_PKGS += -I$(SOFIA_INC)
+LD_FLAGS_PKGS += -L$(SOFIA_LIB)
+SO_FLAGS_PKGS += -L$(SOFIA_LIB)
+
+endif
+
+
+######################################################################
+# Speex
+
+ifneq (,$(filter speex,$(MODULES)))
+
+MOD_LIBS += -lspeex
+
+endif
+
+
+######################################################################
+# SpiderMonkey
+
+ifneq (,$(filter spidermonkey,$(MODULES)))
+
+SPIDERMONKEYVERSION.rh9 := 102.7.0.9279ab
+SPIDERMONKEYVERSION.rh8 := 102.7.0.9279ab
+SPIDERMONKEYVERSION := $(SPIDERMONKEYVERSION.$(PLATFORM))
+
+# Define variable SPIDERMONKEYDEBUG if you are building against a debug
+# build of Spidermonkey (SpiderMonkey was configured with --enable-debug)
+# E.g.
+# 	  make -DSPIDERMONKEYDEBUG=-DDEBUG
+# or  SPIDERMONKEYDEBUG=-DDEBUG make
+# or  export SPIDERMONKEYDEBUG=-DDEBUG
+#     make
+
+# SpiderMonkey headers trigger warnings
+# - invalid-offsetof
+# - maybe-uninitialized
+# - dangling-pointer
+# Include SM headers with -isystem to ignore them
+
+SPIDERMONKEYROOT ?= $(XS)/spidermonkey-$(SPIDERMONKEYVERSION)
+
+SPIDERMONKEY_INC := $(SPIDERMONKEYROOT)/include
+SPIDERMONKEY_LIB := $(SPIDERMONKEYROOT)/lib
+CC_FLAGS_PKGS += -isystem $(SPIDERMONKEY_INC) $(SPIDERMONKEYDEBUG)
+LD_FLAGS_PKGS += -L$(SPIDERMONKEY_LIB)
+
+LIBJS := -lmozjs-102
+
+MOD_LIBS += -lmozjs-102
+
+endif
+
+
+######################################################################
+# Texinfo
+
+ifneq (,$(filter texinfo,$(MODULES)))
+
+TEXINFOROOT ?= /usr
+
+MAKEINFO := $(TEXINFOROOT)/bin/makeinfo
+TEXIPDF  := $(TEXINFOROOT)/bin/texi2pdf
+
+endif
+
+
+######################################################################
+# TSAPI (Avaya integration)
+
+ifneq (,$(filter tsapi,$(MODULES)))
+
+TSAPIVERSION := 1.3
+
+TSAPIROOT ?= $(XS)/tsapi-$(TSAPIVERSION)
+
+TSAPI_INC := $(TSAPIROOT)/include
+TSAPI_LIB := $(TSAPIROOT)/lib
+
+CC_FLAGS_PKGS += -I$(TSAPI_INC)
+LD_FLAGS_PKGS += -L$(TSAPI_LIB)
+SO_FLAGS_PKGS += -L$(TSAPI_LIB)
+
+endif
+
+
+######################################################################
+# TServer API (Genesys integration)
+
+ifneq (,$(filter tserver,$(MODULES)))
+
+TSERVERVERSION := 6.5
+TSERVERROOT ?= $(XS)/tserver-$(TSERVERVERSION)
+
+TSERVER_INC := $(TSERVERROOT)/commonlib/include $(TSERVERROOT)/tlib/include
+TSERVER_LIB := $(TSERVERROOT)/commonlib/lib $(TSERVERROOT)/tlib/lib
+
+CC_FLAGS_PKGS += $(addprefix -I,$(TSERVER_INC))
+LD_FLAGS_PKGS += $(addprefix -L,$(TSERVER_LIB))
+SO_FLAGS_PKGS += $(addprefix -L,$(TSERVER_LIB))
+
+endif
+
+
+######################################################################
+# UniMRCP
+mrcp_modules=unimrcp uniapr
+ifneq (,$(filter $(mrcp_modules),$(MODULES)))
+UNIMRCPVERSION := 1.0.0
+
+UNIMRCPROOT ?= $(XS)/unimrcp-$(UNIMRCPVERSION)
+
+UNIMRCP_INC := $(UNIMRCPROOT)/include $(UNIMRCPROOT)/apr/include/apr-1
+UNIMRCP_LIB := $(UNIMRCPROOT)/lib     $(UNIMRCPROOT)/apr/lib
+CC_FLAGS_PKGS += $(UNIMRCP_INC:%=-I%)
+LD_FLAGS_PKGS += $(UNIMRCP_LIB:%=-L%)
+SO_FLAGS_PKGS += $(UNIMRCP_LIB:%=-L%)
+
+endif
+
+
+######################################################################
+# UniAPR
+
+ifneq (,$(filter uniapr,$(MODULES)))
+UNIAPRVERSION := 1.0.0
+
+UNIAPRROOT ?= $(UNIMRCPROOT)/apr
+
+UNIAPR_INC := $(UNIAPRROOT)/include/apr-1
+UNIAPR_LIB := $(UNIAPRROOT)/lib
+
+CC_FLAGS_PKGS += -I$(UNIAPR_INC)
+LD_FLAGS_PKGS += -L$(UNIAPR_LIB)
+SO_FLAGS_PKGS += -L$(UNIAPR_LIB)
+
+endif
+
+######################################################################
+# Vorbis
+
+ifneq (,$(filter vorbis,$(MODULES)))
+
+MOD_LIBS += -lvorbisfile
+
+endif
+
+######################################################################
+# visqol
+
+ifneq (,$(filter visqol,$(MODULES)))
+VISQOLVERSION := 3.3.3
+
+VISQOLROOT ?= $(XS)/visqol-$(VISQOLVERSION)
+
+VISQOL_INC := $(VISQOLROOT)/include
+VISQOL_LIB := $(VISQOLROOT)/lib
+
+CC_FLAGS_PKGS += -isystem $(VISQOL_INC)
+LD_FLAGS_PKGS += -L$(VISQOL_LIB)
+SO_FLAGS_PKGS += -L$(VISQOL_LIB)
+
+MOD_LIBS += -lvisqol
+
+endif
+
+######################################################################
+# Xerces-C++
+
+ifneq (,$(filter xerces,$(MODULES)))
+
+MOD_LIBS += -lxerces-c
+
+endif
+
+
+######################################################################
+# Yacc
+
+ifneq (,$(filter yacc,$(MODULES)))
+
+YACC ?= yacc
+
+endif
+
+
+######################################################################
+# YAML
+
+ifneq (,$(filter yaml,$(MODULES)))
+
+MOD_LIBS += -lyaml
+
+endif
+
+
+######################################################################
+# KALDI
+
+ifneq (,$(filter kaldi,$(MODULES)))
+
+KALDIROOT ?= $(XS)/kaldi-3637
+KALDI_INC := $(KALDIROOT)/include
+KALDI_LIB := $(KALDIROOT)/lib
+
+FSTROOT   := $(KALDIROOT)/tools/openfst-1.8.3
+FST_INC   := $(FSTROOT)/include
+FST_LIB   := $(FSTROOT)/lib
+OPENFST_VER := 10803
+
+CC_FLAGS_PKGS += -DOPENFST_VER=$(OPENFST_VER) -I$(KALDI_INC) -I$(FST_INC)
+LD_FLAGS_PKGS += -L$(KALDI_LIB) -L$(FST_LIB)
+SO_FLAGS_PKGS += -L$(KALDI_LIB) -L$(FST_LIB)
+
+MOD_LIBS += -lkaldi-base -lkaldi-chain -lkaldi-cudamatrix -lkaldi-decoder -lkaldi-feat -lkaldi-fstext -lkaldi-gmm -lkaldi-hmm -lkaldi-ivector -lkaldi-lat -lkaldi-matrix -lkaldi-nnet2 -lkaldi-nnet3 -lkaldi-online2 -lkaldi-transform -lkaldi-tree -lkaldi-util -lfstfarscript -lfstfar -lfstngram -lfstscript -lfst
+
+endif
+
+######################################################################
+# Zlib
+
+# libgcrypt also requires zlib, so include it in modules requiring -lz
+
+ifneq (,$(filter gcrypt zlib,$(MODULES)))
+
+MOD_LIBS += -lz
+
+endif

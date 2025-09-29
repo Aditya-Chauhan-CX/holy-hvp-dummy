@@ -1,0 +1,188 @@
+#!/usr/bin/perl
+
+use warnings;
+use strict;
+use Getopt::Std;
+
+# ------------------------------------------------------------------------
+sub usage()
+{
+	 print "hdep [-o file]\n";
+	 print "    Calculate Holly hx dependencies, based on include files\n";
+	 print "    -o file    write dependencies to file [default: uses.mk]\n";
+	 print "    -t         write tsort file (uses.t)\n";
+	 print "    -v         verbose\n";
+}
+# ------------------------------------------------------------------------
+
+my %opt;
+if (! getopts('o:v', \%opt) ) {
+    print usage();
+	 exit(1);
+}
+
+my $is_verbose = $opt{v};
+
+my @external_pkgs = qw(
+ arpa
+ asm
+ boost
+ cppunit
+ curl
+ ext
+ fftw
+ fmt
+ gmock
+ grpcpp
+ gtest
+ httpd
+ js
+ libxml
+ libxslt
+ linux
+ mock_grpc
+ mozilla
+ netinet
+ nlohmann
+ ogg
+ openssl
+ speex
+ srtp2
+ sys
+ visqol
+ vorbis
+ X11
+);
+
+
+# ext is a gcc extension. Used for stdio_filebuf, which provides a way
+# for creating streams with POSIX file descriptors
+
+my %using;
+
+# .s files need structCompiler, and the generated files use libmutils
+# .d files need defstate, and the generated files use libdefstate
+# .web files use pjs (PreJavaScript)
+# hms uses runtime.xml files to generate C files using genruntime.xslt
+
+# structCompiler and defstate already contain the dependencies for
+# their generated code.
+
+
+opendir(DIR, ".") or die "can't opendir: $!";
+while (defined(my $file = readdir(DIR))) {
+    next if $file =~ m{^\.\.?$};
+    next if $file eq ".svn";
+
+    $using{structCompiler} = 1,
+    $using{libmutils}      = 1   if ($file =~ m{\.s$});
+    $using{defstate}       = 1   if ($file =~ m{\.d$});
+    $using{pjs}            = 1   if ($file =~ m{\.web$});
+    $using{genruntime}     = 1   if ($file =~ m{runtime\.xml$});
+
+    open F, "<$file" or die "can't open $file: $!";
+    while (<F>) {
+        next if ! m{^#?include +<(\w+)/[\w.]*>};
+        $using{$1} = 1;
+    }
+    close F;
+}
+
+my $target;
+
+# Check makefile for target name and other dependencies.
+open F, "<makefile" or die "can't open makefile: $!";
+while (<F>) {
+    if (m{^TARGET_NAME\s*:?=\s*(\S+)}) {
+        $target = $1;
+        last;
+    }
+}
+close F;
+
+if (!defined $target) {
+    print STDERR "Cannot determine TARGET_NAME in makefile\n";
+    exit(1);
+}
+
+
+# If this is a unit test (starts with ut_), then add the
+# base target to the using list.
+# This package may use direct inclusion (via ..)
+if ($target =~ m{^ut_(.*)$}) {
+    my $sut_guess = $1;
+    my $sut_check;
+    if (open SUT, "<../makefile") {
+        while (my $sl = <SUT>) {
+            if ($sl =~ m{^TARGET_NAME *:?= *(\S+)}) {
+                $sut_check = $1;
+                last;
+            }
+        }
+        close SUT;
+    }
+    my $sut = $sut_guess;
+    if ($sut_check && ($sut_check ne $sut_guess)) {
+        $sut = $sut_check;
+        print STDERR "warning: [$target] is a unit test, but SUT is $sut_check, not $sut_guess\n";
+    }
+    $using{$sut} = 1;
+}
+
+# Remove external_pkgs
+for my $p (@external_pkgs) {
+    delete $using{$p};
+}
+
+# Check against self-dependency.
+if (exists $using{$target}) {
+    print STDERR "error: [$target] depends on self. (use double quotes, not angle quotes, for your own headers)\n";
+    delete $using{$target};
+}
+
+
+my $u_str = "hx.$target: ";
+for my $file (sort{ lc $a cmp lc $b } keys %using) {
+    $u_str .= "\\\n       hx.$file";
+}
+$u_str .= "\n";
+
+my $outfile = $opt{o} || "uses.mk";
+
+my $o_str;
+if (open OLD_FILE, "<uses.mk") {
+    my @o_lines = <OLD_FILE>;
+    $o_str = join "", @o_lines;
+}
+if (!defined $o_str) {
+    print STDERR "warning: [$target] no uses.mk\n";
+    $o_str = "";
+}
+elsif ($o_str ne $u_str) {
+    if ($outfile ne 'uses.mk') {
+        print STDERR "warning: [$target] uses.mk is out-of-date\n";
+    }
+    else {
+        print STDERR "note: [$target] uses.mk updated\n";
+    }
+}
+
+if ($outfile ne 'uses.mk' || ($o_str ne $u_str)) {
+    open U, ">$outfile" or die "can't open $outfile: $!";
+    print U $u_str;
+    close U;
+}
+
+if (($is_verbose) && ($outfile ne '-')) {
+    print $u_str;
+}
+
+if ($opt{t}) {
+    if (keys %using) {
+	open T_FILE, ">uses.t";
+	for my $file (sort{ lc $a cmp lc $b } keys %using) {
+	    print T_FILE "$target $file\n";
+	}
+	close T_FILE;
+    }
+}

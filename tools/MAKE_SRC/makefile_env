@@ -1,0 +1,177 @@
+# makefile_env -*- Makefile -*-
+# Environment-specific settings
+
+######################################################################
+# Set platform information
+
+HOSTNAME := $(firstword $(shell uname -n))
+
+OS_TYPE  := $(shell uname -s)
+OS_PROC  := $(shell uname -p)
+OS_REL   := $(shell uname -r | tr '.-' '__')
+RPM_VER  := 7.2.0
+RPM_RN   := 1
+
+
+PLATFORM-Linux     := rh
+PLATFORM-Darwin    := mac
+PLATFORM := $(PLATFORM-$(OS_TYPE))
+
+ifeq (Linux,$(OS_TYPE))
+
+# Check for CentOS/RedHat
+ifneq ($(wildcard /etc/redhat-release),)
+# Have to update _which_ version of RedHat/CentOS is in use...
+OS_MAJOR_VER := $(shell perl -pe 's/.*release (\d+).*/\1/' /etc/redhat-release)
+PLATFORM := rh$(OS_MAJOR_VER)
+else
+# Check for Ubuntu
+ifneq ($(wildcard /etc/issue),)
+OS_MAJOR_VER := $(shell perl -pe 's/^Ubuntu (\d+).*/\1/' /etc/issue)
+PLATFORM := u$(OS_MAJOR_VER)
+endif
+endif
+
+endif
+
+ifndef PLATFORM
+$(error cannot determine platform for $(OS_TYPE))
+endif
+
+######################################################################
+# A useful value
+
+nullstring :=
+SPACE := $(nullstring) # The space before the comment is significant.
+
+######################################################################
+# Where should built things go?
+
+ifeq (0,$(MAKELEVEL))
+# Path to store released products
+export RELPATH ?= $(shell cd $(patsubst %/tools/MAKE_SRC,%,$(MAKE_SRC)); pwd)
+export STORE := .$(PLATFORM).o
+export HOLLY := $(RELPATH)/$(PLATFORM)
+export BUILD_DIR := $(shell pwd)
+export BRANCH := $(lastword $(filter-out build,$(subst /,$(SPACE),$(RELPATH))))
+endif
+
+# Where to put intermediate files.  This has to be dynamically scoped,
+# or else set later.
+GENPATH = $(STORE)
+
+# General install path variables.
+LIBINSTALLPATH := $(HOLLY)/lib
+INCINSTALLPATH := $(HOLLY)/include
+BININSTALLPATH := $(HOLLY)/bin
+ETCINSTALLPATH := $(HOLLY)/etc
+TESTRESULTDIR  := $(HOLLY)/test-results
+OTHERINSTALLPATH := $(ETCINSTALLPATH)
+BLOGINSTALLPATH := $(HOLLY)/build-log
+
+
+######################################################################
+# Other locations
+
+# The name of the directory we're in
+DIRNAME := $(notdir $(shell pwd))
+
+# Development library
+# HVP-14190: xs for rh9 is under development -- some hx have been disabled
+XSVER  ?= 20250911
+XS     ?= $(HOME)/xs.$(XSVER).$(PLATFORM)
+
+-include $(XS)/makefile_xs
+
+# Build tools search path
+BUILDTOOLPATH := $(HOLLY)/bin
+
+# Structure Compiler
+SC := $(firstword $(filter %/structCompiler,$(foreach dir,$(BUILDTOOLPATH),$(wildcard $(dir)/*))))
+SC_FLAGS = $(SC_FLAGS_USER)
+
+# Define states
+DS := $(firstword $(filter %/defstate,$(foreach dir,$(BUILDTOOLPATH),$(wildcard $(dir)/*))))
+DS_FLAGS = $(DS_FLAGS_USER)
+
+# Webpage Template
+WEB := $(firstword $(filter %/pjs,$(foreach dir,$(BUILDTOOLPATH),$(wildcard $(dir)/*))))
+WEB_FLAGS = $(WEB_FLAGS_USER)
+
+
+# Cover any missing build tools
+COMMIT_ID := $(shell git rev-parse --short=7 HEAD)
+
+
+SC ?= $(error unable to find structCompiler in $(BUILDTOOLPATH))
+DS ?= $(error unable to find defstate in $(BUILDTOOLPATH))
+WEB ?= $(error unable to find pjs in $(BUILDTOOLPATH))
+
+######################################################################
+# Basic commands common to all systems
+
+CP := /bin/cp
+SYMLINK := /bin/ln -s
+
+######################################################################
+# Generic variables
+BUILD_IDENTIFIER ?= $(shell cat $(MAKE_SRC)/../../BID)
+#BUILD_IDENTIFIER ?= $(shell pwd)
+
+# Holly
+
+HOLLY_INC = $(strip \
+	-I$(GENPATH) \
+	-I$(INCINSTALLPATH) \
+	$(patsubst %,-I%,$(THIRD_PARTY_INCLUDES)) \
+	$(USER_INCLUDES))
+
+HOLLY_LIB = $(strip \
+	-L$(LIBINSTALLPATH) \
+	$(patsubst %,-L%,$(THIRD_PARTY_LIBDIRS)) \
+	$(THIRD_PARTY_LIBS) \
+	$(USER_LIBS))
+
+# C++ Compiler
+
+CC_INC = $(HOLLY_INC)
+
+# Linker
+PRE_LD :=
+LD_LIB = $(HOLLY_LIB)
+SO_LIB = $(HOLLY_LIB)
+
+######################################################################
+##### Linux
+
+ifeq ($(OS_TYPE), Linux)
+
+# Other commands
+ECHO := /bin/echo -e
+
+# Library classes
+COMMON_LIB := -lpthread -lrt -ldl
+
+CAT := cat
+
+endif
+######################################################################
+##### Darwin
+
+ifeq ($(OS_TYPE), Darwin)
+
+# Other commands
+ECHO := /bin/echo
+
+# Open SSL
+
+SSL_ROOT = /usr/local/ssl
+
+# Library classes
+COMMON_LIB := -lc -liconv
+
+endif
+
+
+#### End OS-specific settings
+######################################################################

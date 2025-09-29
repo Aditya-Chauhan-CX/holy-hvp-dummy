@@ -1,0 +1,304 @@
+# makefile_rules -*- Makefile -*-
+
+######################################################################
+# Setup
+######################################################################
+
+# Some special module settings to avoid redundancy in local makefiles.
+MODULES += c++
+
+include $(MAKE_SRC)/makefile_modules
+
+# Convert dynamic library TARGET_TYPE to "so"; throw away "other".
+
+TARGET_TYPE := $(filter-out other,$(TARGET_TYPE))
+TARGET_TYPE := $(if $(filter libdynamic,$(patsubst %,%$(LIBRARY_TYPE),$(TARGET_TYPE))),$(patsubst lib,so,$(TARGET_TYPE)),$(TARGET_TYPE))
+
+# Determine the basic targets to create, if any.  This can be
+# specified directly in the local makefile; alternatively, old-style
+# makefiles should also work.
+
+BASETARGETS ?= $(strip \
+	$(if $(filter lib,$(TARGET_TYPE)),$(TARGET_NAME).a) \
+	$(if $(filter so,$(TARGET_TYPE)),$(TARGET_NAME).so) \
+	$(if $(filter jar,$(TARGET_TYPE)),$(GENPATH)/$(TARGET_NAME).jar) \
+	$(if $(filter binlib,$(TARGET_TYPE)),lib$(TARGET_NAME).a $(TARGET_NAME)) \
+	$(if $(filter binary cgi unittest,$(TARGET_TYPE)),$(TARGET_NAME)))
+
+# Build the full list of object files.
+
+ALL_OBJ := $(strip \
+	$($(TARGET_NAME)_BISON) \
+	$($(TARGET_NAME)_C) \
+	$($(TARGET_NAME)_CC) \
+	$($(TARGET_NAME)_CPP) \
+	$($(TARGET_NAME)_FLEX) \
+	$($(TARGET_NAME)_LEX) \
+	$($(TARGET_NAME)_PGC) \
+	$($(TARGET_NAME)_D) \
+	$($(TARGET_NAME)_S) \
+	$($(TARGET_NAME)_X))
+
+OBJECT_FILES := $(patsubst %,$(GENPATH)/%.o,$(basename $(ALL_OBJ)))
+
+# Build the full list of potential headers for dependencies.
+
+GEN_H := $(strip \
+	$($(TARGET_NAME)_BISON) \
+	$($(TARGET_NAME)_FLEX) \
+	$($(TARGET_NAME)_WEB) \
+	$($(TARGET_NAME)_D) \
+	$($(TARGET_NAME)_S))
+
+GEN_HEADERS := $(patsubst %,$(GENPATH)/%.h,$(basename $(GEN_H)))
+ALL_HEADERS := $(GEN_HEADERS) $(wildcard *.h)
+
+# Build the full list of install actions.
+
+#TMP
+$(TARGET_NAME)_CSCFG ?= $(wildcard *.cscfg)
+
+INSTALL_OTHER := $(strip \
+	$($(TARGET_NAME)_CSCFG) \
+	$($(TARGET_NAME)_CSS) \
+	$($(TARGET_NAME)_DBMS) \
+	$($(TARGET_NAME)_ETC) \
+	$($(TARGET_NAME)_HTML) \
+	$($(TARGET_NAME)_HXML) \
+	$($(TARGET_NAME)_HXSLT) \
+	$($(TARGET_NAME)_IMAGE) \
+	$($(TARGET_NAME)_SCRIPTS) \
+	$($(TARGET_NAME)_VXML) \
+	$($(TARGET_NAME)_WEBSCRIPTS))
+
+INSTALL_DIRS := $(filter-out ./,$(sort $(dir $($(TARGET_NAME)_ETC) $($(TARGET_NAME)_VXML))))
+
+HXINSTALLPATH := $(INCINSTALLPATH)/$(TARGET_NAME)
+
+HEADER_TARGETS := $(strip \
+	$(addprefix $(HXINSTALLPATH)/,$($(TARGET_NAME)_H)) \
+	$(addprefix $(HXINSTALLPATH)/,$($(TARGET_NAME)_D:%.d=%.h)) \
+	$(addprefix $(HXINSTALLPATH)/,$($(TARGET_NAME)_S:%.s=%.h)) \
+	$(addprefix $(HXINSTALLPATH)/,$($(TARGET_NAME)_WEB:%.web=%.h)))
+LIB_TARGETS    := $(addprefix $(LIBINSTALLPATH)/,$(filter %.a %.so %.jar,$(BASETARGETS)))
+BIN_TARGETS    := $(addprefix $(BININSTALLPATH)/,$(filter-out %.a %.so %.jar,$(BASETARGETS)))
+OTHER_TARGETS  := $(addprefix $(OTHERINSTALLPATH)/,$(INSTALL_OTHER))
+
+TEST_RESULTS := $(if $(filter unittest,$(TARGET_TYPE)),$(TESTRESULTDIR)/$(TARGET_NAME).xml)
+
+INSTALL_TARGETS := $(HEADER_TARGETS) $(LIB_TARGETS) $(BIN_TARGETS) $(if $(INSTALL_DIRS),other-mkdir) $(OTHER_TARGETS)
+
+
+######################################################################
+# Rules
+######################################################################
+
+.PHONY: all main genpath storepath install location clean
+.PHONY: other-mkdir ut out makeut runut cleanut unit info xs_exists
+
+# Default rule.
+main: storepath genpath install
+
+xs_exists:
+	@if [ -z "$(XS)" ]; then echo "XS is not defined"; exit 1; fi
+	@if [ ! -d "$(XS)" ]; then echo "XS folder not found: [$(XS)]"; exit 1; fi
+
+WARN_TEST_TARGETS = $(if $(TESTDIR)$(filter unittest,$(TARGET_TYPE)),,$(warning No unit tests for $(DIRNAME)))
+unit out ut: main $(if $(TESTDIR),runut) $(if $(filter unittest,$(TARGET_TYPE)),runharness)
+	$(WARN_TEST_TARGETS)
+
+storepath: $(LIBINSTALLPATH) $(INCINSTALLPATH) $(BININSTALLPATH) $(ETCINSTALLPATH)
+
+$(LIBINSTALLPATH) $(INCINSTALLPATH) $(BININSTALLPATH) $(ETCINSTALLPATH) $(CGIINSTALLPATH) $(JARINSTALLPATH) $(INFOINSTALLPATH) $(TESTRESULTDIR) $(HXINSTALLPATH):
+	mkdir -p $@
+
+info: $(INFOINSTALLPATH) $(INFO_FILES:%=$(INFOINSTALLPATH)/%)
+
+genpath: $(GENPATH)
+
+$(GENPATH):
+	mkdir -p $(GENPATH)
+
+install: storepath $(INSTALL_TARGETS) $(USER_INSTALLS)
+
+# Install targets.  It would be cleaner if these were file targets,
+# too, but initially there was some reason for not doing it that way.
+# Further investigation required.
+
+# Build targets.
+
+other-mkdir:
+	mkdir -p $(addprefix $(GENPATH)/,$(INSTALL_DIRS)) $(addprefix $(OTHERINSTALLPATH)/,$(INSTALL_DIRS))
+
+$(GENPATH)/%.a: $(OBJECT_FILES)
+	$(AR) $(AR_FLAGS) $@ $(if $(TARGET_NAME),$(OBJECT_FILES),$(patsubst %.c,$(GENPATH)/%.o,$($(basename $(notdir $@))_C))) $($(TARGET_NAME)_OBJECTS)
+
+$(GENPATH)/%.so: $(OBJECT_FILES)
+	$(SO) $(SO_FLAGS) $@ $^ $(HOLLY_LIB) $(PROJECT_LIBS) $(COMMON_LIB) $(MOD_LIBS)
+
+$(GENPATH)/$(TARGET_NAME).jar: $($(TARGET_NAME)_JAVA:%.java=$(GENPATH)/%.class)
+	cd $(GENPATH); $(JAR) cvf $(TARGET_NAME).jar *.class
+
+$(addprefix $(GENPATH)/,$(filter-out %.a %.so %.jar,$(BASETARGETS))): $(OBJECT_FILES)
+	$(LD) $(LD_FLAGS) -o $@ $(OBJECT_FILES) $(PROJECT_LIBS) $(COMMON_LIB) $(MOD_LIBS)
+
+$(OBJECT_FILES): $(MAKEFILE)
+
+$(GEN_HEADERS): $(MAKEFILE)
+
+# Other targets.
+
+location:
+	@echo $(GENPATH)
+
+clean:   $(if $(TESTDIR),cleanut) cleanharness
+	-$(if $(BASETARGETS),rm -rf $(notdir $(BASETARGETS)))
+	-$(if $(strip $(HEADER_TARGETS) $(LIB_TARGETS) $(BIN_TARGETS) $(OTHER_TARGETS)),rm -f $(HEADER_TARGETS) $(LIB_TARGETS) $(BIN_TARGETS) $(OTHER_TARGETS))
+	-$(if $(INSTALL_DIRS),rm -rf $(addprefix $(OTHERINSTALLPATH)/,$(INSTALL_DIRS)))
+	-rm -rf $(GENPATH) make.err
+
+makeut:
+	$(MAKE) -C $(TESTDIR)
+
+runut: makeut
+	$(MAKE) -C $(TESTDIR) runharness
+
+cleanut:
+	$(MAKE) -C $(TESTDIR) clean
+
+runharness: $(TESTRESULTDIR) cleanharness $(TEST_RESULTS)
+
+cleanharness:
+	-$(if $(filter unittest,$(TARGET_TYPE)),rm -f $(TARGET_NAME:%=$(TESTRESULTDIR)/%*))
+
+# Show the value of a variable, its origin and its flavour.
+
+show.%:
+	@echo "$* := $($*) ($(origin $*))"
+
+######################################################################
+# Implicit Rules
+######################################################################
+
+# Use pjs to translate *.web pages to .h resources
+$(GENPATH)/%.h : %.web
+	LD_LIBRARY_PATH=$(subst $(SPACE),:,$(SSL_LIB)) $(WEB) $(WEB_FLAGS) $< $@
+
+$(GENPATH)/%.cc : %.flex
+	$(FLEX) $(FLEX_FLAGS) -o$@ $<
+
+$(GENPATH)/%.cc : %.lex
+	$(FLEX) -o$@ $<
+
+$(GENPATH)/%.cc : %.flex++
+	$(FLEX) $(FLEX_FLAGS) -o $@ $<
+
+ECPG ?= $(error unable to find EPCG binary (check that 'postgresql' is in MODULES))
+$(GENPATH)/%.cc : %.pgc
+	$(ECPG) $(ECPG_FLAGS) -o $@ $<
+
+$(GENPATH)/%.cc $(GENPATH)/%.h: $(GENPATH)/%.scint ;
+
+$(GENPATH)/%.cc $(GENPATH)/%.h : $(GENPATH)/%.bisonint ;
+
+$(GENPATH)/%.cc $(GENPATH)/%.h : $(GENPATH)/%.dsint ;
+
+$(GENPATH)/%.dsint : %.d
+	while [ ! -d $(GENPATH) ] ; do sleep 1 ; done
+	touch $@
+	$(DS) $(DS_FLAGS) $< $(GENPATH)/$*.h
+
+$(GENPATH)/%.scint : %.s
+	touch $@
+	cp $< $($(TARGET_NAME)_SOR) $(GENPATH)
+	cd $(GENPATH) && $(SC) -i $< $($(basename $<)_SCFLAGS)
+	-rm -rf $(GENPATH)/$<
+
+$(GENPATH)/%.bisonint : %.bison
+	touch $@
+	$(BISON) $(BISON_FLAGS) -dl -o $(basename $@).cc $<
+
+$(GENPATH)/%.bison++int : %.bison++
+	touch $@
+	$(BISON) $(BISON_FLAGS) -o $(basename $@).cc $<
+
+$(GENPATH)/%.o : %.cc
+	$(CC) $(CC_FLAGS) -c $< -o $@
+
+%.o : %.cc			# This is to catch the .cc files in $(GENPATH).
+	$(CC) $(CC_FLAGS) -c $< -o $@
+
+
+# The test harness is assumed to be a Google Test binary.
+# Use the gtrun harness to catch core dumps and still write an xml log
+$(TESTRESULTDIR)/%.xml: $(GENPATH)/%
+	$(MAKE_SRC)/gtrun -C $(GENPATH) -L "$(TEST_LIBRARY_PATH)" -T $(TESTRESULTDIR) $*
+
+# This is an unattractive rule, because it depends on the
+# non-extension part of the filename.  Unfortunately, there are XML
+# files with the same names as source files that they do not generate,
+# so the rule can't be more generic without making changes to all the
+# relevant local makefiles.
+
+XML_SOURCE_XSLT ?= $(ETCINSTALLPATH)/generate_runtime_files.xslt # from src/hms/libraries/GENERATE_RUNTIME
+
+$(GENPATH)/%runtime.c: %runtime.xml
+	$(XSLTPROC) -o $@ --stringparam "file-type" source $(XML_SOURCE_XSLT) $<
+
+$(GENPATH)/%runtime.h: %runtime.xml
+	$(XSLTPROC) -o $@ --stringparam "file-type" header $(XML_SOURCE_XSLT) $<
+
+$(GENPATH)/%: %
+	cp $< $(GENPATH)/$<
+
+# Installation rules
+$(HXINSTALLPATH)/%: $(GENPATH)/% $(HXINSTALLPATH)
+	cp $< $@
+
+$(LIBINSTALLPATH)/%: $(GENPATH)/%
+	cp $< $@
+
+$(BININSTALLPATH)/%: $(GENPATH)/%
+	cp $< $@
+
+$(OTHERINSTALLPATH)/%: $(GENPATH)/%
+	cp $< $(ETCINSTALLPATH)/$*
+
+# ------------------------------------------------------------------------
+
+.PHONY: uses.mk ll-one
+
+uses.mk:
+	$(MAKE_SRC)/hdep
+
+
+
+# Determine link argument to use this hx to be used by others.
+# This will be appended to the full link line which is being collected
+# in $(HOLLY)/ll
+
+# Only process libraries: static "lib" and shared-object "so"
+# Then, need to check BASETARGETS to find the name of the library for
+# the link line. Munge the target name to strip
+#   - "lib" from front,
+#   - .a from back
+#   - .so from back
+# If something is left, use that for the link line. Only use first one found.
+
+ll-use:
+	if [ $(TARGET_TYPE) = "lib" -o $(TARGET_TYPE) = "so" -o $(TARGET_TYPE) = "binlib" ] ; then \
+	   for i in $(BASETARGETS) ; do \
+		l1=$${i#lib} ; \
+		l2=$${l1%.a} ; \
+		l3=$${l2%.so} ; \
+		if [ -n "$$l3" ] ;  then echo "    -l$$l3 \\" >> $(HOLLY)/ll ; break; fi ; \
+	   done \
+	fi
+
+# Make the entire link line for this hx
+ll:
+	@make -C $(MAKE_SRC)/../.. ll.$(TARGET_NAME) >& /dev/null
+	@cat $(HOLLY)/ll.$(TARGET_NAME)
+
+modernize:
+	find . -name '*.cc' | xargs -n1 clang-tidy -checks='modernize-use-nullptr' -fix

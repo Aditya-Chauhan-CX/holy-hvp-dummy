@@ -1,0 +1,91 @@
+#!/bin/sh
+
+usage() {
+    echo "usage: gtrun [CTL] {gtest}"
+    echo "       Run gtest unit test. Write failure log if no XML output produced"
+    echo "       -C dir    change to dir first"
+    echo "       -T dir    write test results to dir"
+    echo "       -L dir    use given LD_LIBRARY_PATH for unit test"
+}
+
+unset runDir;
+unset resultDir;
+unset ldPath;
+
+while getopts C:T:L: option
+do
+    case $option in
+        C)  runDir="$OPTARG" ;;
+        T)  resultDir="$OPTARG" ;;
+        L)  ldPath="$OPTARG" ;;
+        '?')  echo "om: invalid option -$OPTARG" 1>&2; usage; exit $1;;
+    esac
+done
+shift `expr $OPTIND - 1`
+
+
+if [ $# -ne 1 ] ; then
+    usage
+    exit 1
+fi
+UT="$1"
+results="$UT.xml"
+log=""
+status=0
+
+write_crash_report()
+{
+    log=`cat "$UT".log`
+    cat >"$results" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+ <testsuite tests="1" error="1" failures="0">
+  <testcase classname="$*" name="ut">
+     <error type="crash"><![CDATA[$log]]></error>
+  </testcase>
+ </testsuite>
+</testsuites>
+EOF
+    if [ $status -eq 0 ] ; then status=1; fi
+}
+
+# ------------------------------
+
+if [ -n "$runDir" ] ; then
+    cd "$runDir" || (echo "Cannot cd to $runDir" 1>&2 ; exit 1)
+fi
+
+results="$UT.xml"
+out="xml"
+if [ -n "resultDir" ] ; then
+    results="$resultDir/$UT.xml"
+    out="xml:$results"
+fi
+
+
+if [ -n "$ldPath" ] ; then
+    echo "Setting LD_LIBRARY_PATH=$ldPath"
+    LD_LIBRARY_PATH="$ldPath"
+    export LD_LIBRARY_PATH
+fi
+
+# # Start unit test via Perl with pending alarm
+/usr/bin/perl -e "alarm 300; exec './$UT', '--gtest_output=$out', '2>', '$UT.log'"
+ut_status=$?
+
+if [ ! -f "$results" ] ; then
+    echo "[FAIL]  $UT -- no XML report (expected $results)" >& 2
+    echo "        assuming crash in unit test" >& 2
+    write_crash_report
+fi
+
+if grep '</testsuites>' "$results" >/dev/null ; then
+    true;
+else
+    echo "[FAIL]  $UT -- XML not complete (no </testsuites> in $results)" >& 2
+    echo "        assuming crash in unit test" >& 2
+    mv "$results" "${results}.incomplete"
+    write_crash_report
+fi
+
+exit $ut_status

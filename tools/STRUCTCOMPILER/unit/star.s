@@ -1,0 +1,4 @@
+struct CharStar
+{
+   char* s;
+}
